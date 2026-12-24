@@ -1,0 +1,181 @@
+use logwhale::app::App;
+use logwhale::cli::{build_command, is_follow, split_args};
+use logwhale::config::{Config, NotifyCfg, SAMPLE};
+use logwhale::filter::Filter;
+use logwhale::model::Level;
+use logwhale::notify::{Gate, Notifier};
+use logwhale::parser::{sanitize, Parser, PrefixMode};
+use logwhale::render::{Theme, View};
+use std::time::{Duration, Instant};
+
+fn args(s: &str) -> Vec<String> {
+    s.split_whitespace().map(String::from).collect()
+}
+
+fn parser() -> Parser {
+    Parser::new(PrefixMode::Compose, &[]).unwrap()
+}
+
+#[test]
+fn builds_commands() {
+    let dc = ["docker", "compose"];
+    for (input, want) in [
+        ("", "docker compose logs"),
+        ("-f web", "docker compose logs -f web"),
+        ("logs -f", "docker compose logs -f"),
+        ("-f prod.yml logs -f", "docker compose -f prod.yml logs -f"),
+        ("-p x logs --tail 5", "docker compose -p x logs --tail 5"),
+        ("docker-compose logs -f", "docker-compose logs -f"),
+        ("kubectl logs pod/a", "kubectl logs pod/a"),
+    ] {
+        assert_eq!(build_command(&args(input), &dc), args(want), "{input}");
+    }
+    let (own, rest) = split_args(&args("--level warn --plain -f --tail 3"));
+    assert_eq!(own, args("--level warn --plain"));
+    assert_eq!(rest, args("-f --tail 3"));
+    assert!(is_follow(&args("docker compose logs -tf")));
+    assert!(!is_follow(&args("docker compose -f x.yml logs")));
+}
+
+#[test]
+fn parses_common_formats() {
+    let mut p = parser();
+    let e = p.parse("web-1  | 10.0.0.1 - - [24/Dec/2026:10:00:00 +0000] \"GET /x HTTP/1.1\" 503 12 \"-\" \"curl\"");
+    assert_eq!(
+        (e.service.as_str(), e.format.as_str(), e.level),
+        ("web", "access", Some(Level::Error))
+    );
+    let e = p.parse("api-2  | 2026-12-24T10:00:00.1Z {\"level\":30,\"msg\":\"hi\",\"user\":\"a\"}");
+    assert_eq!(
+        (e.message.as_str(), e.level, e.field("user")),
+        ("hi", Some(Level::Info), Some("a"))
+    );
+    assert!(e.time.starts_with("2026-12-24"));
+    for (line, format, level) in [
+        (
+            "db-1 | 2026-12-24 10:00:00.000 UTC [7] ERROR:  relation missing",
+            "postgres",
+            Level::Error,
+        ),
+        (
+            "r-1 | 1:M 24 Dec 2026 10:00:00.000 # oops",
+            "redis",
+            Level::Warn,
+        ),
+        (
+            "a-1 | time=x level=warn msg=\"slow query\" ms=900",
+            "logfmt",
+            Level::Warn,
+        ),
+        (
+            "n-1 | 2026/12/24 10:00:00 [emerg] 1#1: bind failed",
+            "nginx-error",
+            Level::Fatal,
+        ),
+        (
+            "j-1 | 2026-12-24 10:00:00,123 - app - ERROR - boom",
+            "plain",
+            Level::Error,
+        ),
+    ] {
+        let e = p.parse(line);
+        assert_eq!(e.level, Some(level), "{line}");
+        if format != "plain" {
+            assert_eq!(e.format, format, "{line}");
+        }
+    }
+}
+
+#[test]
+fn stack_traces_inherit_level() {
+    let mut p = parser();
+    p.parse("a-1 | ERROR request failed");
+    let e = p.parse("a-1 |     at Foo.bar(Foo.java:1)");
+    assert!(e.continuation);
+    assert_eq!(e.level, Some(Level::Error));
+}
+
+#[test]
+fn custom_patterns_from_sample_config() {
+    let c = Config::parse(SAMPLE).unwrap();
+    let mut p = Parser::new(PrefixMode::Compose, &c.format).unwrap();
+    let e = p.parse("api-1 | 2026-12-24 10:00:00 | WARN | auth | token expired");
+    assert_eq!(
+        (e.format.as_str(), e.message.as_str(), e.level),
+        ("myapp", "[auth] token expired", Some(Level::Warn))
+    );
+    let e = p.parse("web-1 | REQ GET /a 500 1200ms");
+    assert!(Filter::parse("ms>1000 and status>=500")
+        .unwrap()
+        .matches(&e));
+    Notifier::new(&c.notify).unwrap();
+}
+
+#[test]
+fn filters() {
+    let e = parser().parse("api-1 | ERROR connection timeout to db");
+    for (expr, want) in [
+        ("level>=warn", true),
+        ("level<warn", false),
+        ("service=ap*", true),
+        ("service!=api", false),
+        ("msg~'time ?out' and not msg~health", true),
+        ("(service=db or timeout) && level=error", true),
+        ("nosuchfield=1", false),
+        ("", true),
+    ] {
+        assert_eq!(Filter::parse(expr).unwrap().matches(&e), want, "{expr}");
+    }
+    for bad in ["(a", "level>=", "= x", "msg~'['", "a )"] {
+        assert!(Filter::parse(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn hostile_input_is_neutralized() {
+    let s = sanitize("\x1b[31mred\x1b[0m \x1b]52;c;ZXZpbA==\x07ok\x07\u{202e}\n");
+    assert_eq!(s, "red ok");
+}
+
+#[test]
+fn gate_applies_threshold_and_cooldown() {
+    let cfg = NotifyCfg {
+        threshold: 3,
+        window_secs: 10,
+        cooldown_secs: 60,
+        ..NotifyCfg::default()
+    };
+    let mut g = Gate::new(&cfg);
+    let t = Instant::now();
+    assert!(!g.allow("a", t));
+    assert!(!g.allow("a", t));
+    assert!(g.allow("a", t));
+    for _ in 0..3 {
+        assert!(!g.allow("a", t + Duration::from_secs(1)));
+    }
+}
+
+#[test]
+fn app_search_filter_and_capacity() {
+    let view = View {
+        emoji: true,
+        time: true,
+        service: true,
+    };
+    let mut app = App::new(Theme::new(&[]).unwrap(), view, 100, false, true);
+    let mut p = parser();
+    for i in 0..250 {
+        let level = if i % 10 == 0 { "ERROR" } else { "INFO" };
+        app.push(p.parse(&format!("a-1 | {level} item {i}")));
+    }
+    assert_eq!(
+        (app.entries.len(), app.view.len(), app.cursor),
+        (100, 100, 99)
+    );
+    app.start_search("item 200", false);
+    assert!(app.current().unwrap().raw.ends_with("item 200"));
+    assert!(!app.follow);
+    app.set_level(Some(Level::Error));
+    assert_eq!(app.view.len(), 10);
+    assert_eq!(app.text_range(0, 1).lines().count(), 2);
+}

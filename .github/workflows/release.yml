@@ -1,0 +1,114 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, tool: cargo }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, tool: cargo }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, tool: cross }
+          - { os: ubuntu-latest, target: aarch64-unknown-linux-musl, tool: cross }
+          - { os: ubuntu-latest, target: armv7-unknown-linux-musleabihf, tool: cross }
+          - { os: ubuntu-latest, target: i686-unknown-linux-musl, tool: cross }
+          - { os: ubuntu-latest, target: riscv64gc-unknown-linux-gnu, tool: cross }
+          - { os: ubuntu-latest, target: x86_64-unknown-freebsd, tool: cross }
+          - { os: ubuntu-latest, target: aarch64-linux-android, tool: ndk, abi: arm64-v8a }
+          - { os: ubuntu-latest, target: armv7-linux-androideabi, tool: ndk, abi: armeabi-v7a }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, tool: cargo }
+          - { os: windows-latest, target: i686-pc-windows-msvc, tool: cargo }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, tool: cargo }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, tool: cargo }
+          - { os: macos-latest, target: aarch64-apple-darwin, tool: cargo }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install cross
+        if: matrix.tool == 'cross'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+      - name: Install cargo-ndk
+        if: matrix.tool == 'ndk'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - name: Build (cargo / cross)
+        if: matrix.tool != 'ndk'
+        run: ${{ matrix.tool }} build --release --locked --target ${{ matrix.target }}
+      - name: Build (Android NDK)
+        if: matrix.tool == 'ndk'
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo ndk -t ${{ matrix.abi }} build --release --locked
+      - name: Package
+        shell: bash
+        run: |
+          name="logwhale-${GITHUB_REF_NAME//\//-}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp README.md README.id.md LICENSE config.example.toml "dist/$name/"
+          bin="target/${{ matrix.target }}/release/logwhale"
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            cp "$bin.exe" "dist/$name/"
+            (cd dist && 7z a "$name.zip" "$name")
+          else
+            cp "$bin" "dist/$name/"
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  github-release:
+    needs: build
+    # always(): release whatever was built, even if some targets failed.
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*
+          generate_release_notes: true
+
+  publish-crate:
+    needs: build
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Tag must match Cargo.toml
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          test "v$version" = "$GITHUB_REF_NAME"
+      # A crates.io version can never be replaced, so test again here.
+      - run: cargo test --locked
+      - run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

@@ -1,0 +1,23 @@
+target/
+logwhale.toml
+
+# Ignore Sublime Text project files
+*.sublime-project
+*.sublime-workspace
+*.bak
+BUG*
+PLAN*
+ANSWER*
+src/tmp*
+download*/
+gitignore_backup/
+.pt/
+*__pycache__/
+*egg-info*/
+*.exe
+*.tmp
+*.env
+config.toml
+config.yaml
+config.json
+config.ini

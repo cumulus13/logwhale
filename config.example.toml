@@ -1,0 +1,82 @@
+# logwhale configuration / konfigurasi logwhale
+# User file: <config dir>/logwhale/config.toml  |  Project file: ./logwhale.toml
+
+[general]
+buffer = 100000          # lines kept in memory
+emoji = true
+wrap = false
+notify_grace_secs = 2    # backlog received at startup does not notify
+
+# ---- Custom formats (first match wins) ----
+# {name} or {name:type}; types: word int num ts level ip rest any
+[[format]]
+name = "myapp"
+service = "api*"
+pattern = "{time:ts} | {level} | {module:word} | {msg}"
+template = "[{module}] {msg}"
+
+[[format]]
+name = "gunicorn-timing"
+regex = '^REQ (?P<method>\w+) (?P<path>\S+) (?P<status>\d{3}) (?P<ms>\d+)ms$'
+template = "{method} {path} -> {status} in {ms}ms"
+
+# ---- Highlight rules ----
+[[highlight]]
+pattern = '(?i)timeout|refused|denied'
+color = "#ff5f5f"
+
+# ---- Notifications ----
+# when: level>=warn, service=api*, msg~"regex", status>=500, ms>1000, and/or/not, ( )
+[[notify]]
+name = "desktop"
+type = "gntp"
+enabled = false
+when = "level>=error and not msg~healthcheck"
+host = "localhost"
+port = 23053
+cooldown_secs = 30       # identical messages (digits ignored)
+max_per_minute = 20
+
+[[notify]]
+name = "phone"
+type = "ntfy"
+enabled = false
+url = "https://ntfy.sh/your-private-topic"
+when = "level>=fatal or msg~'out of memory'"
+priority = 2
+
+[[notify]]
+name = "burst"
+type = "telegram"
+enabled = false
+token = "${TELEGRAM_BOT_TOKEN}"
+chat_id = "${TELEGRAM_CHAT_ID}"
+when = "status>=500"
+threshold = 5            # only after 5 matches ...
+window_secs = 60         # ... within 60 seconds
+
+[[notify]]
+name = "hook"
+type = "webhook"
+enabled = false
+url = "https://example.com/hook"
+headers = { Authorization = "Bearer ${HOOK_TOKEN}" }
+
+[[notify]]
+name = "chat"
+type = "discord"         # or "slack"
+enabled = false
+url = "${DISCORD_WEBHOOK_URL}"
+
+[[notify]]
+name = "gotify"
+type = "gotify"
+enabled = false
+url = "https://gotify.example.com"
+token = "${GOTIFY_TOKEN}"
+
+[[notify]]
+name = "script"
+type = "command"         # no shell; data in LOGWHALE_TITLE/MESSAGE/SERVICE/LEVEL/RAW
+enabled = false
+command = ["notify-send", "logwhale", "container error"]
