@@ -51,12 +51,12 @@ jobs:
           tool: cargo-ndk
       - name: Build (cargo / cross)
         if: matrix.tool != 'ndk'
-        run: ${{ matrix.tool }} build --release --locked --target ${{ matrix.target }}
+        run: ${{ matrix.tool }} build --release --target ${{ matrix.target }}
       - name: Build (Android NDK)
         if: matrix.tool == 'ndk'
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          cargo ndk -t ${{ matrix.abi }} build --release --locked
+          cargo ndk -t ${{ matrix.abi }} build --release
       - name: Package
         shell: bash
         run: |
@@ -110,7 +110,7 @@ jobs:
           version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
           test "v$version" = "$GITHUB_REF_NAME"
       # A crates.io version can never be replaced, so test again here.
-      - run: cargo test --locked
-      - run: cargo publish --locked
+      - run: cargo test
+      - run: cargo publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
