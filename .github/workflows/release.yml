@@ -111,6 +111,6 @@ jobs:
           test "v$version" = "$GITHUB_REF_NAME"
       # A crates.io version can never be replaced, so test again here.
       - run: cargo test
-      - run: cargo publish
+      - run: cargo publish --allow-dirty
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
