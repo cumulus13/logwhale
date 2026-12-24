@@ -3,6 +3,12 @@
 Colorful TUI/CLI for `docker compose logs` and any other `... logs ...` command.
 [Bahasa Indonesia](README.id.md)
 
+<p align="center">
+  <a href="https://raw.githubusercontent.com/licface15/images/refs/heads/main/logwhale/demo.png" target="_blank">
+    <img src="https://raw.githubusercontent.com/licface15/images/refs/heads/main/logwhale/demo.png" width="98%" alt="Demo">
+  </a>
+</p>
+
 ## Install
 ```sh
 cargo install logwhale
