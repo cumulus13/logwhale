@@ -1,6 +1,7 @@
 //! Command line: logwhale options first, then any "... logs ..." command.
 use clap::{ArgAction, CommandFactory, Parser};
 use std::path::PathBuf;
+use clap_color_help::default_styles;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -8,7 +9,8 @@ use std::path::PathBuf;
     version,
     about = "Colorful TUI/CLI for docker compose logs and any logs command",
     override_usage = "logwhale [LOGWHALE OPTIONS] [COMMAND ... | logs OPTIONS | SERVICE...]",
-    after_help = "Examples:\n  logwhale -f --tail 200 api db\n  logwhale -p shop logs -f -t\n  logwhale docker compose -f prod.yml logs --since 1h\n  logwhale --level warn kubectl logs -f deploy/api\n  docker logs web 2>&1 | logwhale\n\nlogwhale options must come BEFORE the command; everything after is passed through."
+    after_help = "Examples:\n  logwhale -f --tail 200 api db\n  logwhale -p shop logs -f -t\n  logwhale docker compose -f prod.yml logs --since 1h\n  logwhale --level warn kubectl logs -f deploy/api\n  docker logs web 2>&1 | logwhale\n\nlogwhale options must come BEFORE the command; everything after is passed through.",
+    styles = default_styles()
 )]
 pub struct Cli {
     /// Config file (default: user config + ./logwhale.toml)

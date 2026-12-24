@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Context, Result};
 use clap::Parser as _;
+use clap_version_flag::colorful_version;
 use logwhale::app::{search_regex, App};
 use logwhale::cli::{self, Cli};
 use logwhale::config::{Config, FormatCfg, SAMPLE};
@@ -237,6 +238,11 @@ fn run() -> Result<u8> {
 }
 
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() == 2 && (args[1] == "-V" || args[1] == "--version") {
+        let version = colorful_version!();
+        version.print_and_exit()
+    }
     match run() {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
