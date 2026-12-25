@@ -5,6 +5,7 @@ use logwhale::app::{search_regex, App};
 use logwhale::cli::{self, Cli};
 use logwhale::config::{Config, FormatCfg, SAMPLE};
 use logwhale::filter::Filter;
+use logwhale::follow;
 use logwhale::model::{Entry, Level};
 use logwhale::notify::{self, Notifier};
 use logwhale::parser::{Parser, PrefixMode};
@@ -26,6 +27,23 @@ fn compose_launcher() -> &'static [&'static str] {
         &["docker", "compose"]
     } else {
         &["docker-compose"]
+    }
+}
+
+/// A terminal, `/dev/null` (cron, systemd) and the like are not input.
+fn stdin_has_data() -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        std::fs::metadata("/dev/stdin")
+            .map(|m| m.file_type())
+            .map_or(!std::io::stdin().is_terminal(), |t| {
+                t.is_fifo() || t.is_file() || t.is_socket()
+            })
+    }
+    #[cfg(not(unix))]
+    {
+        !std::io::stdin().is_terminal()
     }
 }
 
@@ -53,7 +71,10 @@ struct Plain<'a> {
 
 impl Plain<'_> {
     fn print(&self, e: &Entry, out: &mut impl Write) -> std::io::Result<()> {
-        if !self.filter.matches(e) || self.min.is_some_and(|m| e.level.is_none_or(|l| l < m)) {
+        let event = e.format == "event";
+        if !event
+            && (!self.filter.matches(e) || self.min.is_some_and(|m| e.level.is_none_or(|l| l < m)))
+        {
             return Ok(());
         }
         if self.json {
@@ -122,7 +143,7 @@ fn run() -> Result<u8> {
         return Ok(0);
     }
 
-    let piped = !std::io::stdin().is_terminal();
+    let piped = stdin_has_data();
     let argv = if cli.input.is_some() || (rest.is_empty() && piped) {
         None
     } else {
@@ -136,6 +157,14 @@ fn run() -> Result<u8> {
     };
     let tui = !cli.plain && !cli.json && std::io::stdout().is_terminal();
     let follow = argv.as_deref().map_or(cli.input.is_none(), cli::is_follow);
+    // Docker and Podman are followed by logwhale itself.
+    let found = argv.as_deref().and_then(follow::plan);
+    let logs_args = found.as_ref().map(|p| p.logs.clone());
+    let mut plan = found.filter(|p| p.logs.follow && !cli.no_reconnect);
+    if let Some(flag) = plan.as_ref().and_then(|p| p.logs.unsupported.as_ref()) {
+        eprintln!("logwhale: warning: '{flag}' is not supported by the reconnecting follower; restarts may be missed");
+        plan = None;
+    }
     let prefix = match &argv {
         None => PrefixMode::Auto,
         Some(a) if cli::is_compose(a) && !a.iter().any(|x| x == "--no-log-prefix") => {
@@ -145,10 +174,11 @@ fn run() -> Result<u8> {
     };
     let mut parser = Parser::new(prefix, &formats)?;
     let theme = Theme::new(&config.highlight)?;
+    // The follower always knows the time; show it only on request (`t` toggles).
     let view = View {
         emoji: config.general.emoji && !cli.no_emoji,
-        time: true,
-        service: true,
+        time: plan.as_ref().is_none_or(|p| p.logs.timestamps),
+        service: !logs_args.is_some_and(|a| a.no_prefix),
     };
     let min = cli
         .level
@@ -172,7 +202,11 @@ fn run() -> Result<u8> {
     }
 
     let mut source = match (&argv, &cli.input) {
-        (Some(a), _) => Source::command(a, tui)?,
+        (Some(a), _) => match plan {
+            Some(p) => Source::follow(p)?,
+            None if cli.reconnect => Source::repeat(a.clone())?,
+            None => Source::command(a, tui)?,
+        },
         (None, Some(path)) => Source::file(path)?,
         (None, None) => Source::stdin(),
     };
@@ -208,11 +242,27 @@ fn run() -> Result<u8> {
         };
         let started = Instant::now();
         let mut out = std::io::stdout().lock();
-        loop {
+        // Stop cleanly on Ctrl-C or kill so that no `docker logs` is left behind.
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        #[cfg(unix)]
+        for signal in [
+            signal_hook::consts::SIGHUP,
+            signal_hook::consts::SIGTERM,
+            signal_hook::consts::SIGINT,
+        ] {
+            signal_hook::flag::register(signal, stop.clone())?;
+        }
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
             match source.rx.recv_timeout(Duration::from_millis(200)) {
-                Ok(Event::Line(line)) => {
-                    let e = parser.parse(&line);
-                    if started.elapsed() >= grace {
+                Ok(Event::Closed) => source.stream_closed(),
+                Ok(Event::Status(s)) => eprintln!("logwhale: {s}"),
+                Ok(event) => {
+                    let Some((e, backlog)) = parser.ingest(event) else {
+                        continue;
+                    };
+                    let history =
+                        backlog.map_or(started.elapsed() < grace, |b| b && !grace.is_zero());
+                    if !history {
                         notifier.on_entry(&e);
                     }
                     match printer.print(&e, &mut out) {
@@ -220,7 +270,6 @@ fn run() -> Result<u8> {
                         other => other?,
                     }
                 }
-                Ok(Event::Closed) => source.stream_closed(),
                 Err(_) => {
                     if source.finished() {
                         break;
@@ -228,11 +277,13 @@ fn run() -> Result<u8> {
                 }
             }
         }
+        let code = source.exit_code;
+        drop(source);
         notifier.shutdown(Duration::from_secs(15));
         if let Some(e) = notifier.last_error() {
             eprintln!("logwhale: notification error: {e}");
         }
-        source.exit_code
+        code
     };
     Ok(code.map_or(0, |c| u8::try_from(c).unwrap_or(1)))
 }

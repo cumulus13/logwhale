@@ -180,6 +180,12 @@ fn draw(f: &mut Frame, app: &mut App, screen: &mut Screen, info: &str) {
     if !app.filter_text.is_empty() {
         head.push(Span::raw(format!("· &{} ", app.filter_text)));
     }
+    if !app.link.is_empty() {
+        head.insert(
+            1,
+            Span::styled(format!(" {} ·", app.link), Style::default().fg(Color::Cyan)),
+        );
+    }
     head.push(Span::styled(
         format!("· {info}"),
         Style::default().fg(Color::DarkGray),
@@ -369,7 +375,10 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
             app.follow = false;
             app.move_to(0);
         }
-        KeyCode::Char('G') | KeyCode::End => app.move_to(usize::MAX),
+        KeyCode::Char('G') | KeyCode::End => {
+            app.follow = app.live;
+            app.move_to(usize::MAX);
+        }
         KeyCode::Char('h') | KeyCode::Left => app.hscroll = app.hscroll.saturating_sub(8),
         KeyCode::Char('l') | KeyCode::Right => app.hscroll = (app.hscroll + 8).min(64 * 1024),
         KeyCode::Char('w') => app.wrap = !app.wrap,
@@ -399,7 +408,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('s') => app.popup = Popup::Services(0),
         KeyCode::Char('H') | KeyCode::F(1) => app.popup = Popup::Help,
-        KeyCode::Enter => app.popup = Popup::Detail(0),
+        KeyCode::Enter => {
+            // New lines must not swap the entry being inspected.
+            app.follow = false;
+            app.popup = Popup::Detail(0);
+        }
         KeyCode::Char('v') => {
             app.anchor = match app.anchor {
                 Some(_) => None,
@@ -516,20 +529,29 @@ fn event_loop(
         // Bounded batch so a flood of logs cannot starve the keyboard.
         for _ in 0..2000 {
             match source.rx.try_recv() {
-                Ok(Event::Line(line)) => {
-                    let e = parser.parse(&line);
-                    if started.elapsed() >= grace {
-                        notifier.on_entry(&e);
-                    }
-                    app.push(e);
+                Ok(Event::Closed) => source.stream_closed(),
+                Ok(Event::Status(s)) => {
+                    app.link = s;
                     dirty = true;
                 }
-                Ok(Event::Closed) => source.stream_closed(),
+                Ok(event) => {
+                    if let Some((e, backlog)) = parser.ingest(event) {
+                        // Sources that cannot date their lines get a startup grace period.
+                        let history =
+                            backlog.map_or(started.elapsed() < grace, |b| b && !grace.is_zero());
+                        if !history {
+                            notifier.on_entry(&e);
+                        }
+                        app.push(e);
+                        dirty = true;
+                    }
+                }
                 Err(_) => break,
             }
         }
         if !ended && source.finished() {
             ended = true;
+            app.live = false;
             app.status = match source.exit_code {
                 Some(0) | None => "end of logs · H: help · q: quit".into(),
                 Some(c) => format!("command exited with code {c} · q: quit"),

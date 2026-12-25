@@ -7,7 +7,7 @@ TUI/CLI berwarna untuk `docker compose logs` dan perintah `... logs ...` lainnya
 ```sh
 cargo install logwhale
 ```
-Atau unduh binary dari GitHub Releases. Build membutuhkan Rust 1.88+.
+Atau unduh binary dari GitHub Releases. Build membutuhkan Rust 1.89+.
 
 ## Pemakaian
 Opsi logwhale ditulis **paling depan**; sisanya diteruskan ke perintah.
@@ -23,6 +23,22 @@ docker compose logs | logwhale
 logwhale --plain --filter 'status>=500' -f
 logwhale --json logs > logs.ndjson
 ```
+
+## Follow melewati restart
+Dengan `-f`, logwhale mengikuti container Docker/Podman sendiri, tidak bergantung pada
+`logs -f`, yang berhenti saat tidak ada container aktif dan bisa melewatkan restart.
+
+- Boleh dijalankan sebelum container ada: logwhale akan menunggu.
+- Setelah restart, stop/start, crash loop, `down`/`up` atau restart daemon, logwhale menyambung
+  lagi, melanjutkan dari timestamp terakhir container yang sama.
+- Baris `▶ ⟳ ■ ✖` menandai container terdeteksi, restart, keluar, dan dihapus. Baris ini
+  tidak terkena filter level/ekspresi, dan alert `level>=error` menyala saat exit bukan nol.
+- Polling satu kali per detik; hanya `Ctrl-C` / `q` yang menghentikannya.
+- Tidak tercakup: log container yang dihapus (`down`) sebelum sempat dibaca sudah hilang dari
+  engine-nya. Dengan `--until` atau opsi lain yang tidak didukung, kembali ke `logs -f` biasa.
+- `--no-reconnect` memakai perilaku asli engine. Untuk `kubectl`, `ssh` dan perintah lain,
+  `--reconnect` menjalankan ulang saat perintah berakhir (baris bisa terulang).
+- Service dengan `attach: false` tetap disertakan.
 
 ## Tombol
 | Tombol | Aksi |

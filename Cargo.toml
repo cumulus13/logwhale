@@ -1,8 +1,8 @@
 [package]
 name = "logwhale"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 authors = ["Hadi Cahyadi <cumulus13@gmail.com>"]
 description = "Colorful TUI/CLI for docker compose logs (and any logs command): smart parsing, search, filters, copy, follow and notifications"
 license = "MIT"
@@ -27,9 +27,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
 unicode-width = "0.2"
-ureq = "3"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+# Trust the operating system's certificates (private CAs included).
+ureq = { version = "3", default-features = false, features = ["platform-verifier"] }
 arboard = { version = "3", default-features = false }
 
 [profile.release]

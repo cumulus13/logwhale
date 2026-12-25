@@ -247,10 +247,21 @@ struct Sender {
 
 impl Sender {
     fn new(cfg: NotifyCfg) -> Self {
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(10)))
-            .build()
-            .into();
+        // Use `ring`: the default provider needs extra C tooling on several release targets.
+        // Deprecated upstream for lacking post-quantum key exchange; kept deliberately.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        #[allow(unused_mut)]
+        let mut config =
+            ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10)));
+        #[cfg(not(target_os = "android"))]
+        {
+            let tls = ureq::tls::TlsConfig::builder()
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build();
+            config = config.tls_config(tls);
+        }
+        let agent = config.build().into();
         Self {
             cfg,
             agent,

@@ -162,6 +162,11 @@ impl Config {
                 warning =
                     Some("ignored [[notify]] in ./logwhale.toml (use --trust-local)".to_string());
             }
+            // A project [general] table overrides the user's.
+            let text = std::fs::read_to_string(local)?;
+            if toml::from_str::<toml::Table>(&text).is_ok_and(|t| t.contains_key("general")) {
+                base.general = c.general.clone();
+            }
             // Project formats take priority over user formats.
             c.format.append(&mut base.format);
             base.format = c.format;

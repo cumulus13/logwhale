@@ -65,6 +65,10 @@ pub struct App {
     pub errors: u64,
     pub warnings: u64,
     pub quit: bool,
+    /// Connection state of the source.
+    pub link: String,
+    /// Whether new lines can still arrive.
+    pub live: bool,
     clipboard: Clipboard,
 }
 
@@ -99,6 +103,8 @@ impl App {
             errors: 0,
             warnings: 0,
             quit: false,
+            link: String::new(),
+            live: follow,
             clipboard: Clipboard::default(),
         }
     }
@@ -114,11 +120,13 @@ impl App {
     }
 
     fn visible(&self, e: &Entry) -> bool {
+        // Container events stay visible so that a restart is never a silent gap.
         !self.hidden.contains(&e.service)
-            && self
-                .min_level
-                .is_none_or(|m| e.level.is_some_and(|l| l >= m))
-            && self.filter.matches(e)
+            && (e.format == "event"
+                || (self
+                    .min_level
+                    .is_none_or(|m| e.level.is_some_and(|l| l >= m))
+                    && self.filter.matches(e)))
     }
 
     pub fn push(&mut self, e: Entry) {

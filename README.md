@@ -13,7 +13,7 @@ Colorful TUI/CLI for `docker compose logs` and any other `... logs ...` command.
 ```sh
 cargo install logwhale
 ```
-Or download a binary from GitHub Releases. Requires Rust 1.88+ to build.
+Or download a binary from GitHub Releases. Requires Rust 1.89+ to build.
 
 ## Usage
 logwhale options come **first**; everything after is passed to the command.
@@ -29,6 +29,22 @@ docker compose logs | logwhale
 logwhale --plain --filter 'status>=500' -f
 logwhale --json logs > logs.ndjson
 ```
+
+## Following across restarts
+With `-f`, logwhale follows Docker/Podman containers itself instead of relying on
+`logs -f`, which stops when no container is active and can miss restarts.
+
+- Start it before the containers exist: it waits for them.
+- After restart, stop/start, crash loops, `down`/`up` or a daemon restart it re-attaches,
+  continuing from the last timestamp of the same container.
+- `▶ ⟳ ■ ✖` lines mark detected, restarted, exited and removed containers. They ignore
+  level/expression filters, and `level>=error` alerts fire on non-zero exits.
+- It polls once per second, and `Ctrl-C` / `q` is the only way it ends.
+- Not covered: logs of a container removed (`down`) before they were read are gone from the
+  engine itself. With `--until` or other unsupported options it falls back to plain `logs -f`.
+- `--no-reconnect` gives the engine's own behaviour. For `kubectl`, `ssh` and other commands,
+  `--reconnect` restarts them when they end (lines may repeat).
+- Services with `attach: false` are included.
 
 ## Keys
 | Key | Action |

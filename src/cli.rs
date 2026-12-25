@@ -1,7 +1,8 @@
 //! Command line: logwhale options first, then any "... logs ..." command.
+use crate::follow::{Targets, COMPOSE_VALUED};
 use clap::{ArgAction, CommandFactory, Parser};
-use std::path::PathBuf;
 use clap_color_help::default_styles;
+use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -61,6 +62,12 @@ pub struct Cli {
     /// Also notify for backlog lines and finished (non -f) logs
     #[arg(long)]
     pub notify_history: bool,
+    /// Use the engine's own `logs -f` instead of the reconnecting follower
+    #[arg(long)]
+    pub no_reconnect: bool,
+    /// Restart other commands (kubectl, ssh, ...) when they end; lines may repeat
+    #[arg(long)]
+    pub reconnect: bool,
     /// Send a test notification to every target and exit
     #[arg(long)]
     pub test_notify: bool,
@@ -128,36 +135,48 @@ fn stem(path: &str) -> &str {
 
 /// Turn the user's words into the argv to execute, given the compose launcher.
 pub fn build_command(rest: &[String], compose: &[&str]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    match rest.first() {
-        Some(first) if PROGRAMS.contains(&stem(first)) => return rest.to_vec(),
-        Some(first) => {
-            out.extend(compose.iter().map(|s| s.to_string()));
-            let has_logs = rest.iter().any(|a| a == "logs");
-            if !has_logs && first != "logs" {
-                out.push("logs".into());
-            }
-        }
-        None => {
-            out.extend(compose.iter().map(|s| s.to_string()));
-            out.push("logs".into());
-        }
+    if rest.first().is_some_and(|f| PROGRAMS.contains(&stem(f))) {
+        return rest.to_vec();
     }
-    out.extend_from_slice(rest);
+    // Leading compose options stay before `logs`. `-f` is --file only when a
+    // YAML file follows; otherwise it means --follow.
+    let mut i = 0;
+    while i < rest.len() {
+        let word = rest[i].as_str();
+        let name = word.split('=').next().unwrap_or(word);
+        let valued = COMPOSE_VALUED.contains(&name);
+        if !valued && !["--dry-run", "--compatibility"].contains(&name) {
+            break;
+        }
+        let yaml = rest
+            .get(i + 1)
+            .is_some_and(|v| v.ends_with(".yml") || v.ends_with(".yaml"));
+        if word == "-f" && !yaml {
+            break;
+        }
+        i += if valued && !word.contains('=') { 2 } else { 1 };
+    }
+    let i = i.min(rest.len());
+    let mut out: Vec<String> = compose.iter().map(|s| s.to_string()).collect();
+    out.extend_from_slice(&rest[..i]);
+    if rest.get(i).is_none_or(|w| w != "logs") {
+        out.push("logs".into());
+    }
+    out.extend_from_slice(&rest[i..]);
     out
 }
 
 pub fn is_compose(argv: &[String]) -> bool {
-    argv.iter()
-        .any(|a| a == "compose" || matches!(stem(a), "docker-compose" | "podman-compose"))
+    crate::follow::plan(argv).is_some_and(|p| matches!(p.targets, Targets::Compose(_)))
+        || argv
+            .iter()
+            .take(2)
+            .any(|a| matches!(stem(a), "podman-compose" | "nerdctl"))
 }
 
 /// True if the `logs` part asks to follow (`-f` before `logs` means `--file`).
 pub fn is_follow(argv: &[String]) -> bool {
-    let start = argv.iter().position(|a| a == "logs").unwrap_or(0);
-    argv[start..].iter().any(|a| {
-        a == "--follow"
-            || a == "--follow=true"
-            || (a.starts_with('-') && !a.starts_with("--") && a.len() <= 3 && a.contains('f'))
-    })
+    argv.iter()
+        .rposition(|a| a == "logs")
+        .is_some_and(|i| crate::follow::parse_logs_args(&argv[i + 1..]).follow)
 }

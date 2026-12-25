@@ -88,10 +88,9 @@ fn tokenize(s: &str) -> Result<Vec<Token>> {
 }
 
 fn text(v: &str) -> Result<Filter> {
+    let pattern = regex::escape(v).replace(r"\*", ".*").replace(r"\?", ".");
     Ok(Filter::Text(
-        RegexBuilder::new(&regex::escape(v))
-            .case_insensitive(true)
-            .build()?,
+        RegexBuilder::new(&pattern).case_insensitive(true).build()?,
     ))
 }
 
@@ -168,6 +167,14 @@ impl P {
 fn field(key: String, op: &str, value: String) -> Result<Filter> {
     use std::cmp::Ordering::{Greater, Less};
     let negate = op.starts_with('!');
+    let key = key.to_ascii_lowercase();
+    // "warning", "WARN" and "warn" all mean the same level.
+    let value = match Level::parse(&value) {
+        Some(l) if matches!(key.as_str(), "level" | "lvl") && !op.ends_with('~') => {
+            l.name().to_string()
+        }
+        _ => value,
+    };
     let op = match op {
         "=" | "!=" => Op::Glob(glob_regex(&value)?),
         "~" | "!~" => Op::Re(RegexBuilder::new(&value).case_insensitive(true).build()?),

@@ -1,12 +1,33 @@
 //! Line sources: child process, file or stdin.
-use anyhow::{Context, Result};
+use crate::follow::{self, Plan};
+use crate::model::Level;
+use anyhow::{anyhow, Context, Result};
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::time::Duration;
 
 pub enum Event {
     Line(String),
+    /// A log line whose container and timestamp are already known.
+    Record {
+        container: String,
+        service: String,
+        time: String,
+        text: String,
+        backlog: bool,
+    },
+    /// Something that happened to a container (restarted, exited, removed, ...).
+    Marker {
+        container: String,
+        service: String,
+        level: Level,
+        text: String,
+        backlog: bool,
+    },
+    /// Connection state for the status bar.
+    Status(String),
     /// One stream ended.
     Closed,
 }
@@ -17,6 +38,7 @@ pub struct Source {
     open: usize,
     group: bool,
     pub exit_code: Option<i32>,
+    _supervisor: Option<follow::Handle>,
 }
 
 /// Read lines lossily with a hard cap, so a stream without newlines cannot exhaust memory.
@@ -50,6 +72,7 @@ impl Source {
             open,
             group,
             exit_code: None,
+            _supervisor: None,
         }
     }
 
@@ -72,6 +95,51 @@ impl Source {
         pump(child.stdout.take().context("stdout")?, tx.clone());
         pump(child.stderr.take().context("stderr")?, tx);
         Ok(Self::new(rx, Some(child), 2, isolate))
+    }
+
+    /// Follow containers across stops, restarts and re-creation. Never ends by itself.
+    pub fn follow(plan: Plan) -> Result<Self> {
+        plan.preflight().map_err(|e| anyhow!(e))?;
+        let (tx, rx) = mpsc::sync_channel(8192);
+        let mut source = Self::new(rx, None, 1, false);
+        source._supervisor = Some(follow::start(plan, tx));
+        Ok(source)
+    }
+
+    /// Run a command again every time it ends (`--reconnect`). Lines may repeat.
+    pub fn repeat(argv: Vec<String>) -> Result<Self> {
+        let (tx, rx) = mpsc::sync_channel(8192);
+        let mut run = Self::command(&argv, false)?;
+        std::thread::spawn(move || loop {
+            while !run.finished() {
+                match run.rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(Event::Closed) => run.stream_closed(),
+                    Ok(event) => {
+                        if tx.send(event).is_err() {
+                            return;
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+            let note = format!(
+                "⟳ command ended ({}), restarting",
+                run.exit_code.unwrap_or(0)
+            );
+            if tx.send(Event::Status(note)).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            run = match Self::command(&argv, false) {
+                Ok(next) => next,
+                Err(e) => {
+                    let _ = tx.send(Event::Status(format!("⚠ {e:#}")));
+                    let _ = tx.send(Event::Closed);
+                    return;
+                }
+            };
+        });
+        Ok(Self::new(rx, None, 1, false))
     }
 
     pub fn file(path: &Path) -> Result<Self> {

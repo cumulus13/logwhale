@@ -179,3 +179,95 @@ fn app_search_filter_and_capacity() {
     assert_eq!(app.view.len(), 10);
     assert_eq!(app.text_range(0, 1).lines().count(), 2);
 }
+
+#[test]
+fn keeps_compose_globals_before_logs() {
+    let dc = ["docker", "compose"];
+    for (input, want) in [
+        ("-p shop -f", "docker compose -p shop logs -f"),
+        (
+            "--profile x --tail 3",
+            "docker compose --profile x logs --tail 3",
+        ),
+        ("-f a.yaml -f", "docker compose -f a.yaml logs -f"),
+        ("-p logs logs -f", "docker compose -p logs logs -f"),
+    ] {
+        assert_eq!(build_command(&args(input), &dc), args(want), "{input}");
+    }
+}
+
+#[test]
+fn plans_reconnecting_follow() {
+    use logwhale::follow::{plan, Targets};
+    let p = plan(&args("docker compose -f a.yml logs -ftn 5 web")).unwrap();
+    assert!(p.logs.follow && p.logs.timestamps);
+    assert_eq!(
+        (p.logs.tail.as_deref(), p.logs.targets.clone()),
+        (Some("5"), args("web"))
+    );
+    assert_eq!(p.targets, Targets::Compose(args("docker compose -f a.yml")));
+    let p = plan(&args("sudo docker-compose logs --follow --tail=1")).unwrap();
+    assert_eq!(p.engine, args("sudo docker"));
+    let p = plan(&args("docker --context prod logs -f api")).unwrap();
+    assert_eq!(
+        (p.engine, p.targets),
+        (args("docker --context prod"), Targets::Named)
+    );
+    assert!(plan(&args("kubectl logs -f pod")).is_none());
+    assert!(plan(&args("docker compose up")).is_none());
+    assert!(plan(&args("docker compose logs -f --until 1m"))
+        .unwrap()
+        .logs
+        .unsupported
+        .is_some());
+}
+
+#[test]
+fn compares_engine_timestamps() {
+    use logwhale::follow::stamp;
+    assert_eq!(stamp("1970-01-01T00:00:01.5Z"), Some(1_500_000_000));
+    assert_eq!(
+        stamp("2026-12-25T07:00:00+07:00"),
+        stamp("2026-12-25T00:00:00Z")
+    );
+    assert!(stamp("2026-03-01T00:00:00Z") > stamp("2026-02-28T23:59:59.999999999Z"));
+    assert_eq!(stamp("Error response from daemon"), None);
+}
+
+#[test]
+fn level_aliases_and_wildcards() {
+    let e = parser().parse("api-1 | WARN connection to db timed out");
+    for expr in [
+        "level=warning",
+        "LEVEL>=Warn",
+        "connection*out",
+        "level!=err",
+    ] {
+        assert!(Filter::parse(expr).unwrap().matches(&e), "{expr}");
+    }
+}
+
+#[test]
+fn application_timestamps_are_not_eaten() {
+    let c = Config::parse("[[format]]\nname=\"t\"\npattern=\"{time:ts} [{level}] {msg}\"").unwrap();
+    let mut p = Parser::new(PrefixMode::Compose, &c.format).unwrap();
+    let e = p.parse("a-1 | 2026-12-24T10:00:00Z [INFO] ready");
+    assert_eq!((e.format.as_str(), e.message.as_str()), ("t", "ready"));
+    // With `-t`, the engine stamp in front is still removed.
+    let e = p.parse("a-1 | 2026-12-24T10:00:01Z 2026-12-24T10:00:00Z [INFO] ready");
+    assert_eq!((e.format.as_str(), e.message.as_str()), ("t", "ready"));
+}
+
+#[test]
+fn container_events_are_never_filtered_out() {
+    let view = View {
+        emoji: true,
+        time: true,
+        service: true,
+    };
+    let mut app = App::new(Theme::new(&[]).unwrap(), view, 100, false, true);
+    let mut p = parser();
+    app.set_filter("msg~nothing-matches").unwrap();
+    app.push(p.marker("web-1", "web", Level::Notice, "container restarted"));
+    assert_eq!(app.view.len(), 1);
+}

@@ -2,6 +2,7 @@
 use crate::config::FormatCfg;
 use crate::filter::glob_regex;
 use crate::model::{Entry, Level};
+use crate::source::Event;
 use anyhow::{anyhow, Context, Result};
 use regex::Regex;
 use serde_json::Value;
@@ -200,6 +201,69 @@ impl Parser {
         })
     }
 
+    /// Turn a source event into an entry. The flag says whether it is history
+    /// (`None` when the source cannot tell).
+    pub fn ingest(&mut self, event: Event) -> Option<(Entry, Option<bool>)> {
+        match event {
+            Event::Line(line) => Some((self.parse(&line), None)),
+            Event::Record {
+                container,
+                service,
+                time,
+                text,
+                backlog,
+            } => Some((
+                self.record(&container, &service, &time, &text),
+                Some(backlog),
+            )),
+            Event::Marker {
+                container,
+                service,
+                level,
+                text,
+                backlog,
+            } => Some((
+                self.marker(&container, &service, level, &text),
+                Some(backlog),
+            )),
+            Event::Status(_) | Event::Closed => None,
+        }
+    }
+
+    /// A line whose container and engine timestamp are known.
+    pub fn record(&mut self, container: &str, service: &str, time: &str, text: &str) -> Entry {
+        self.seq += 1;
+        let body = sanitize(text);
+        let container = sanitize(container);
+        let mut e = Entry {
+            seq: self.seq,
+            raw: format!("{container}  | {body}"),
+            container,
+            service: sanitize(service),
+            time: sanitize(time),
+            ..Entry::default()
+        };
+        self.body(&mut e, &body, false);
+        e
+    }
+
+    pub fn marker(&mut self, container: &str, service: &str, level: Level, text: &str) -> Entry {
+        self.seq += 1;
+        let text = sanitize(text);
+        // A new run must not inherit the level of an old stack trace.
+        self.last_level.remove(container);
+        Entry {
+            seq: self.seq,
+            raw: format!("{container}  | {text}"),
+            container: container.into(),
+            service: service.into(),
+            level: Some(level),
+            message: text,
+            format: "event".into(),
+            ..Entry::default()
+        }
+    }
+
     pub fn parse(&mut self, line: &str) -> Entry {
         self.seq += 1;
         let raw = sanitize(line);
@@ -223,17 +287,34 @@ impl Parser {
                 }
             }
         }
-        if let Some(c) = DOCKER_TS.captures(body) {
-            e.time = c[1].to_string();
-            body = c.get(2).expect("group").as_str();
-        }
+        self.body(&mut e, body, true);
+        e
+    }
+
+    /// Detect the format. A leading RFC 3339 stamp may belong to the application,
+    /// so it is only split off when the line as a whole is not recognized.
+    fn body(&mut self, e: &mut Entry, body: &str, may_strip_time: bool) {
         e.message = body.to_string();
         e.format = "plain".into();
-
-        if !self.apply_custom(&mut e, body) {
-            apply_builtin(&mut e, body);
+        if !self.apply_custom(e, body) {
+            apply_builtin(e, body);
         }
+        let mut body = body;
+        if may_strip_time && e.format == "plain" {
+            if let Some(c) = DOCKER_TS.captures(body) {
+                e.time = c[1].to_string();
+                body = c.get(2).expect("group").as_str();
+                e.message = body.to_string();
+                e.level = None;
+                if !self.apply_custom(e, body) {
+                    apply_builtin(e, body);
+                }
+            }
+        }
+        self.inherit_level(e, body);
+    }
 
+    fn inherit_level(&mut self, e: &mut Entry, body: &str) {
         let key = e.container.clone();
         if e.format == "plain" && (CONTINUATION.is_match(body) || EXCEPTION.is_match(body)) {
             if let Some(&prev) = self.last_level.get(&key) {
@@ -251,7 +332,6 @@ impl Parser {
         } else if !e.continuation {
             self.last_level.remove(&key);
         }
-        e
     }
 
     fn apply_custom(&self, e: &mut Entry, body: &str) -> bool {
