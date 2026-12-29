@@ -21,3 +21,6 @@ config.toml
 config.yaml
 config.json
 config.ini
+
+# Added entries (1 items)
+*.patch

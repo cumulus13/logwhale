@@ -9,5 +9,6 @@ pub mod model;
 pub mod notify;
 pub mod parser;
 pub mod render;
+pub mod resolve;
 pub mod source;
 pub mod ui;

@@ -40,6 +40,12 @@ Dengan `-f`, logwhale mengikuti container Docker/Podman sendiri, tidak bergantun
   `--reconnect` menjalankan ulang saat perintah berakhir (baris bisa terulang).
 - Service dengan `attach: false` tetap disertakan.
 
+## Menjalankan dari folder mana pun
+`logwhale -f NAMA` bisa dijalankan di luar folder proyek. `NAMA` boleh nama project compose,
+service, atau container; logwhale mencarinya di engine (tidak butuh file compose).
+Dengan `-f`, logwhale menunggu jika belum ada yang cocok. Jika cocok di beberapa project,
+ditampilkan perintah `-p PROJECT` untuk dipilih. `-p`, `-f FILE` dan variabel `COMPOSE_*` selalu dihormati.
+
 ## Tombol
 | Tombol | Aksi |
 |---|---|

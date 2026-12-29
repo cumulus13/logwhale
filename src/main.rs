@@ -10,6 +10,7 @@ use logwhale::model::{Entry, Level};
 use logwhale::notify::{self, Notifier};
 use logwhale::parser::{Parser, PrefixMode};
 use logwhale::render::{ansi, text_of, Theme, View};
+use logwhale::resolve::{self, Resolution};
 use logwhale::source::{Event, Source};
 use logwhale::ui;
 use std::io::{IsTerminal, Write};
@@ -44,6 +45,47 @@ fn stdin_has_data() -> bool {
     #[cfg(not(unix))]
     {
         !std::io::stdin().is_terminal()
+    }
+}
+
+/// Outside a project directory, find what the user named. With `-f`, wait for it
+/// to exist. Returns the command to run and whether we had to wait.
+fn locate(argv: Vec<String>) -> Result<(Vec<String>, bool)> {
+    let Some(plan) = follow::plan(&argv) else {
+        return Ok((argv, false));
+    };
+    let Some(cause) = resolve::needed(&plan) else {
+        return Ok((argv, false));
+    };
+    let outside = cause.to_ascii_lowercase().contains("no configuration file");
+    let mut shown = String::new();
+    loop {
+        let problem = match resolve::containers(&plan.engine) {
+            Ok(rows) => match resolve::resolve(&plan, &argv, &rows) {
+                Resolution::Use(command, note) => {
+                    eprintln!("logwhale: {note}");
+                    return Ok((command, !shown.is_empty()));
+                }
+                Resolution::Ambiguous(message) => return Err(anyhow!(message)),
+                Resolution::Missing(message) => message,
+            },
+            Err(e) if follow::is_daemon_down(&e) => format!("docker unreachable: {e}"),
+            Err(e) => return Err(anyhow!(e)),
+        };
+        // Inside a project a wrong service name is simply a mistake.
+        if !(plan.logs.follow && outside) {
+            let reason = if outside {
+                "no compose file in this directory or its parents"
+            } else {
+                cause.as_str()
+            };
+            return Err(anyhow!("{reason}\n{problem}"));
+        }
+        if problem != shown {
+            eprintln!("logwhale: {problem}\nlogwhale: waiting for it (Ctrl-C to stop)...");
+            shown = problem;
+        }
+        std::thread::sleep(Duration::from_secs(1));
     }
 }
 
@@ -155,6 +197,13 @@ fn run() -> Result<u8> {
         };
         Some(cli::build_command(&rest, launcher))
     };
+    let (argv, waited) = match argv {
+        Some(a) => {
+            let (a, waited) = locate(a)?;
+            (Some(a), waited)
+        }
+        None => (None, false),
+    };
     let tui = !cli.plain && !cli.json && std::io::stdout().is_terminal();
     let follow = argv.as_deref().map_or(cli.input.is_none(), cli::is_follow);
     // Docker and Podman are followed by logwhale itself.
@@ -191,7 +240,8 @@ fn run() -> Result<u8> {
     // History must not raise alerts unless asked for.
     let notify_on = cli.notify_history || follow;
     let mut notifier = Notifier::new(if notify_on { &config.notify } else { &[] })?;
-    let grace = if cli.notify_history {
+    // After waiting for a container, its first lines are news, not history.
+    let grace = if cli.notify_history || waited {
         0
     } else {
         config.general.notify_grace_secs

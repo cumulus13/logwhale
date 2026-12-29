@@ -230,7 +230,7 @@ pub fn plan(argv: &[String]) -> Option<Plan> {
     })
 }
 
-fn capture(argv: &[String], extra: &[&str]) -> Result<String, String> {
+pub(crate) fn capture(argv: &[String], extra: &[&str]) -> Result<String, String> {
     let out = Command::new(&argv[0])
         .args(&argv[1..])
         .args(extra)

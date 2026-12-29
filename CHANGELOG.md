@@ -1,5 +1,11 @@
 # Changelog ([Indonesia](CHANGELOG.id.md))
 
+## 0.1.8
+### Fixed
+- `no configuration file provided: not found` when run outside the project directory:
+  project, service and container names are now resolved through the engine.
+- CI could not execute the end-to-end script.
+
 ## 0.1.7
 ### Fixed
 - Logs were missing when containers were not running yet, and were lost after a restart.

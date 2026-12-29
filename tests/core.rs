@@ -271,3 +271,54 @@ fn container_events_are_never_filtered_out() {
     app.push(p.marker("web-1", "web", Level::Notice, "container restarted"));
     assert_eq!(app.view.len(), 1);
 }
+
+#[test]
+fn finds_names_outside_a_project_directory() {
+    use logwhale::follow::plan;
+    use logwhale::resolve::{resolve, Resolution, Row};
+    let row = |n: &str, p: &str, s: &str| Row {
+        name: n.into(),
+        project: p.into(),
+        service: s.into(),
+    };
+    let rows = [
+        row("tabbridge-api-1", "tabbridge", "api"),
+        row("shop-db-1", "shop", "db"),
+        row("blog-db-1", "blog", "db"),
+        row("lonely", "", ""),
+    ];
+    let run = |cmd: &str| {
+        let argv = args(cmd);
+        resolve(&plan(&argv).unwrap(), &argv, &rows)
+    };
+    let used = |cmd: &str| match run(cmd) {
+        Resolution::Use(command, _) => command.join(" "),
+        other => panic!("{cmd}: {other:?}"),
+    };
+    assert_eq!(
+        used("docker compose logs -f tabbridge"),
+        "docker compose -p tabbridge logs -f"
+    );
+    assert_eq!(
+        used("docker compose logs -f TabBridge"),
+        "docker compose -p tabbridge logs -f"
+    );
+    assert_eq!(
+        used("docker compose logs --tail 5 api"),
+        "docker compose -p tabbridge logs --tail 5 api"
+    );
+    assert_eq!(
+        used("docker compose logs -f -n 2 lonely"),
+        "docker logs --follow --tail 2 lonely"
+    );
+    assert!(
+        matches!(run("docker compose logs -f db"), Resolution::Ambiguous(m) if m.contains("-p shop"))
+    );
+    assert!(matches!(
+        run("docker compose logs -f"),
+        Resolution::Ambiguous(_)
+    ));
+    assert!(
+        matches!(run("docker compose logs -f bridge"), Resolution::Missing(m) if m.contains("tabbridge"))
+    );
+}

@@ -46,6 +46,12 @@ With `-f`, logwhale follows Docker/Podman containers itself instead of relying o
   `--reconnect` restarts them when they end (lines may repeat).
 - Services with `attach: false` are included.
 
+## Running from any directory
+`logwhale -f NAME` works outside the project folder. `NAME` may be a compose project,
+a service or a container; logwhale looks it up on the engine (compose files are not needed).
+With `-f` it waits if nothing matches yet. If several projects match, it prints the
+`-p PROJECT` commands to choose from. `-p`, `-f FILE` and `COMPOSE_*` variables are always respected.
+
 ## Keys
 | Key | Action |
 |---|---|

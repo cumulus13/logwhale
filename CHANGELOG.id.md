@@ -1,5 +1,11 @@
 # Catatan Perubahan ([English](CHANGELOG.md))
 
+## 0.1.8
+### Diperbaiki
+- `no configuration file provided: not found` saat dijalankan di luar folder proyek:
+  nama project, service, dan container sekarang dicari lewat engine.
+- CI tidak bisa mengeksekusi skrip end-to-end.
+
 ## 0.1.1
 ### Diperbaiki
 - Log tidak muncul saat container belum jalan, dan hilang setelah restart.
